@@ -48,6 +48,9 @@ test("compiled panel enforces sessions, CSRF, MFA and role boundaries over HTTP"
   let staffEnabled = true;
   let adminEnabled = true;
   let relays = 0;
+  let authLogoutStatus = 200;
+  let fallbackAvailable = true;
+  let fallbackRequests = 0;
 
   const provider = createServer(async (request, response) => {
     const url = new URL(request.url, providerOrigin);
@@ -69,7 +72,13 @@ test("compiled panel enforces sessions, CSRF, MFA and role boundaries over HTTP"
       return body.email === staff.email ? send(session(staff, aal1)) : send(session(member, aal2Member));
     }
     if (url.pathname === "/auth/v1/user") return user ? send(user) : send({ msg: "invalid" }, 401);
-    if (url.pathname === "/auth/v1/logout") return send({});
+    if (url.pathname === "/auth/v1/logout") return send({}, authLogoutStatus);
+    if (url.pathname === "/rest/v1/rpc/revoke_panel_session") {
+      assert.equal(token, aal2);
+      assert.deepEqual(body, {});
+      fallbackRequests++;
+      return fallbackAvailable ? send(true) : send({}, 503);
+    }
     if (url.pathname === "/auth/v1/factors/synthetic-factor/challenge" && user === staff) return send({ id: "challenge" });
     if (url.pathname === "/auth/v1/factors/synthetic-factor/verify" && user === staff) {
       return body.code === "111111" ? send(session(staff, aal2)) : send({ msg: "invalid" }, 400);
@@ -145,10 +154,27 @@ test("compiled panel enforces sessions, CSRF, MFA and role boundaries over HTTP"
   assert.equal(relays, 1);
   const logout = await auth({ action: "logout" }, cookiesAal2);
   assert.deepEqual(await logout.json(), { status: "signed_out" });
-  assert.ok(logout.headers.getSetCookie().every((cookie) => cookie.includes("Max-Age=0")));
+  const clearedCookies = (response) => response.headers.getSetCookie().filter((cookie) => cookie.includes("Max-Age=0")).length;
+  assert.equal(clearedCookies(logout), 2);
+  assert.equal(fallbackRequests, 0);
+  authLogoutStatus = 403;
+  const fallback = await auth({ action: "logout" }, cookiesAal2);
+  assert.equal(fallback.status, 200);
+  assert.deepEqual(await fallback.json(), { status: "signed_out" });
+  assert.equal(clearedCookies(fallback), 2);
+  assert.equal(fallbackRequests, 1);
+  authLogoutStatus = 503;
+  fallbackAvailable = false;
+  const unconfirmed = await auth({ action: "logout" }, cookiesAal2);
+  assert.equal(unconfirmed.status, 503);
+  assert.deepEqual(await unconfirmed.json(), { status: "logout_unconfirmed" });
+  assert.equal(clearedCookies(unconfirmed), 2);
+  assert.equal(fallbackRequests, 2);
   const logs = childOutput();
   assert.match(logs, /"event":"mfa_verification_failed"/);
   assert.match(logs, /"event":"data_access_denied"/);
+  assert.match(logs, /"event":"provider_logout_failed"/);
+  assert.match(logs, /"event":"logout_unconfirmed"/);
   for (const sensitive of [aal1, aal2, staff.email, "local-staging-password"]) {
     assert.equal(logs.includes(sensitive), false);
   }

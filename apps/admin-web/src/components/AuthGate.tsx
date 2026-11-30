@@ -33,14 +33,19 @@ export const useRoles = () => useContext(PanelContext).roles;
 export const usePanelUserId = () => useContext(PanelContext).userId;
 
 export default function AuthGate({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<PanelSession | null>(null);
+  const [session, setSession] = useState<PanelSession | { status: "logout_failed" } | null>(null);
+  const logout = useRef({ pauseRefresh: false });
 
   useEffect(() => {
     clearLegacyPanelSession();
     let active = true;
     async function refresh() {
+      const currentLogout = logout.current;
+      if (currentLogout.pauseRefresh) return;
       const result = await panelAction("read");
-      if (active) setSession((previous) => result.status === "error" && previous ? previous : result);
+      if (active && currentLogout === logout.current) {
+        setSession((previous) => result.status === "error" && previous ? previous : result);
+      }
     }
     void refresh();
     const interval = window.setInterval(refresh, 60_000);
@@ -51,12 +56,19 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   }, []);
 
   async function signOut() {
+    logout.current = { pauseRefresh: true };
+    setSession(null);
     const result = await panelAction("logout");
-    if (result.status === "signed_out") setSession(result);
+    setSession(result.status === "signed_out" || result.status === "logout_unconfirmed" ? result : { status: "logout_failed" });
   }
 
   if (!session) return <div className="center muted">Cargando…</div>;
-  if (session.status === "signed_out") return <Login onResult={setSession} />;
+  if (session.status === "signed_out" || session.status === "logout_unconfirmed") {
+    return <Login logoutUnconfirmed={session.status === "logout_unconfirmed"} onResult={(result) => {
+      logout.current = { pauseRefresh: false };
+      setSession(result);
+    }} />;
+  }
   if (session.status === "verify") return <MfaVerify onResult={setSession} signOut={signOut} />;
   if (session.status === "enroll") return <MfaEnroll onResult={setSession} signOut={signOut} />;
   if (session.status !== "allowed") {
@@ -64,7 +76,9 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       <div className="center login-bg">
         <div className="card narrow">
           <h2>Sin acceso</h2>
-          <p>{session.status === "error"
+          <p role={session.status === "logout_failed" ? "alert" : undefined}>{session.status === "logout_failed"
+            ? "No pudimos confirmar el cierre de sesión. Inténtalo de nuevo."
+            : session.status === "error"
             ? "No pudimos comprobar tus permisos. Recarga la página o inicia sesión de nuevo."
             : "La cuenta no tiene rol de administrador ni de moderador."}</p>
           <button className="btn" onClick={signOut}>
@@ -183,7 +197,7 @@ function Shell({ children, email, roles, signOut }: { children: ReactNode; email
 
 type AuthProps = { onResult: (session: PanelSession) => void; signOut: () => void };
 
-function Login({ onResult }: Pick<AuthProps, "onResult">) {
+function Login({ onResult, logoutUnconfirmed }: Pick<AuthProps, "onResult"> & { logoutUnconfirmed: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -208,6 +222,7 @@ function Login({ onResult }: Pick<AuthProps, "onResult">) {
           <span className="pin">●</span> HAITI TRACKING
         </h1>
         <p className="muted">Panel administrativo privado. Acceso con contraseña y verificación en dos pasos.</p>
+        {logoutUnconfirmed && <p className="error" role="alert">Se cerró el acceso en este navegador. No pudimos confirmar la revocación en Supabase.</p>}
         <label>
           Correo
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username" />

@@ -31,7 +31,7 @@ export type PanelAccess =
   | { status: "denied" | "verify" | "enroll" | "error" }
   | { status: "allowed"; roles: Role[] };
 
-export type PanelSession = (PanelAccess | { status: "signed_out" }) & {
+export type PanelSession = (PanelAccess | { status: "signed_out" | "logout_unconfirmed" }) & {
   email?: string;
   userId?: string;
   factor?: { id: string; qr: string; secret: string };

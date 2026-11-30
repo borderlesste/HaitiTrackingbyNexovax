@@ -106,6 +106,23 @@ export async function readPanelSession(client: SupabaseClient, request: NextRequ
   return data.session;
 }
 
+export async function revokePanelSession(client: SupabaseClient, request: NextRequest) {
+  let token = panelAccessToken(request);
+  if (!token && !request.cookies.has(refreshCookie)) return true;
+  try {
+    const session = await readPanelSession(client, request);
+    token = session?.access_token ?? token;
+    // La llamada directa conserva los errores de Auth y usa el JWT del usuario.
+    if (token && !(await client.auth.admin.signOut(token, "local")).error) return true;
+  } catch {
+    // PostgREST puede revocar con el último JWT aunque Auth no responda.
+  }
+  panelEvent("provider_logout_failed");
+  if (!token) return false;
+  const { data, error } = await client.rpc("revoke_panel_session").setHeader("Authorization", `Bearer ${token}`);
+  return !error && data === true;
+}
+
 export function setPanelSession(response: NextResponse, session: Session | null) {
   if (session) {
     response.cookies.set(accessCookie, session.access_token, cookieOptions);

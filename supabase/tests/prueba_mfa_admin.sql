@@ -21,6 +21,10 @@ begin
   if has_function_privilege('public.is_panel_staff()', 'execute') then
     raise exception 'El acceso al panel se debe consultar con sesión';
   end if;
+  if has_function_privilege('public.revoke_panel_session()', 'execute')
+     or has_function_privilege('service_role', 'public.revoke_panel_session()', 'execute') then
+    raise exception 'Solo authenticated debe ejecutar la revocación del JWT propio';
+  end if;
 
   execute 'set local role authenticated';
   perform set_config('request.jwt.claims', json_build_object('sub', v_collaborator, 'role', 'authenticated', 'aal', 'aal1')::text, true);
@@ -88,10 +92,17 @@ begin
     end if;
   end loop;
 
-  execute 'reset role';
-  delete from auth.sessions where id = v_admin;
-  execute 'set local role authenticated';
+  for v_invalid in select unnest(array[v_moderator::text, 'formato-invalido', null]) loop
+    perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_invalid)::text, true);
+    if public.revoke_panel_session() then
+      raise exception 'El respaldo debe rechazar sesiones ajenas o claims inválidos';
+    end if;
+  end loop;
+
   perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_admin)::text, true);
+  if not public.revoke_panel_session() or not public.revoke_panel_session() then
+    raise exception 'La revocación propia debe funcionar y permitir repetir el cierre';
+  end if;
   if public.is_panel_staff() or public.has_role('admin') or exists (select 1 from public.profiles where id = v_collaborator) then
     raise exception 'Una sesión eliminada no debe conservar acceso privilegiado';
   end if;
@@ -100,6 +111,11 @@ begin
     raise exception 'Una sesión eliminada no debe cambiar roles';
   exception when insufficient_privilege then null;
   end;
+  execute 'reset role';
+  if not exists (select 1 from auth.sessions where id = v_moderator)
+     or not exists (select 1 from auth.sessions where id = v_expired) then
+    raise exception 'El respaldo solo debe eliminar la sesión indicada por el JWT';
+  end if;
 end $$;
 
 rollback;

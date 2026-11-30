@@ -107,3 +107,35 @@ El 29 de noviembre de 2026, Vercel compiló el despliegue `dpl_DF8AaNqZRjGLKjpN4
 | Limpieza | Se confirmó la eliminación de la cuenta, su identidad y su rol temporal. El enlace temporal de Vercel quedó revocado y volvió a redirigir a su autenticación. |
 
 Las pruebas HTTP evitaron cargar datos de negocio. El alias de producción siguió asociado a `dpl_ELsbcwu81eoW7k6umWW24aDvAqdo`. El `has_role` alojado exige AAL2 y aún carece de la comprobación de sesión activa que se validó en local. La migración quedó pendiente de aplicar en un entorno autorizado para ese cambio. [Migración de revocación de sesiones](../supabase/migrations/20261129185416_staff_session_revocation.sql)
+
+## Restauración y revocación de MFA en staging aislado
+
+El 29 de noviembre de 2026 se comprobó la recuperación del staging local `haiti-seguridad-local` sobre PostgreSQL 17.6. El respaldo previo a la migración se conserva en el directorio privado de WSL `~/.local/share/haiti-staging-backups/pre-rollout.G1qnNggy`. Incluye `baseline.dump`, `storage.tar`, los archivos que reproducen la restauración y `SHA256SUMS`. Contiene datos sintéticos.
+
+- La restauración lógica se ejecutó en otra base de la instancia local, con los mismos roles de PostgreSQL. Coincidieron las 21 migraciones de partida, las 30 tablas públicas con RLS, las 56 claves foráneas validadas y las 45 políticas comparadas. También coincidieron los propietarios y los permisos efectivos de las relaciones y funciones inventariadas, las 10 cuentas sintéticas, las seis misiones y los ocho metadatos de Storage.
+- La restauración de GraphQL requirió recrear el miembro `graphql_public.graphql` de `pg_graphql` mediante `graphql-bootstrap.sql` antes de restaurar su ACL con `graphql-acl.toc`. Se verificaron los SHA-256 de ambos respaldos y se comparó el SHA-256 de cada uno de los ocho archivos extraídos de Storage con su original.
+- Tras verificar el respaldo, `supabase migration up --local` aplicó `20261129190822_verified_evidence_upload_rollout.sql`. Las 22 versiones de staging coincidieron con las de `main`. Se confirmó la política restrictiva de inserción de evidencias y el valor inicial `require_validation=false`, que conserva la carga directa durante el despliegue gradual. Pasaron las suites SQL de MFA y control de carga en Supabase y las 11 suites SQL de regresión en PostgreSQL desechable. [Migración de evidencias](../supabase/migrations/20261129190822_verified_evidence_upload_rollout.sql)
+
+| Prueba HTTP con Auth y PostgREST reales | Resultado observado |
+| --- | --- |
+| HTTPS local, contraseña y TOTP | Certificado de prueba configurado como CA de confianza del cliente y HSTS activo. Contraseña HTTP 200 en AAL1 y API privilegiada HTTP 403. Verificación TOTP HTTP 200 en AAL2 y API privilegiada HTTP 200. |
+| Cierre de sesión | HTTP 200, dos cookies de sesión borradas y la fila de la sesión sintética pasó de una a cero en `auth.sessions`. |
+| JWT anterior aún vigente | HTTP 403 en la API del panel y HTTP 307 en `/retiros`. PostgREST devolvió `has_role('admin') = false` con el mismo JWT que antes devolvió `true`. |
+| Renovación y limpieza | Auth rechazó el token de renovación anterior con HTTP 400. Al finalizar se confirmó que se habían eliminado la cuenta, su rol y sus sesiones. |
+
+Esta ejecución cubrió el cierre confirmado por Auth. La prueba de indisponibilidad y su corrección se registran a continuación. Vercel Preview sigue conectado al proyecto compartido con producción. [Sesiones de Supabase](https://supabase.com/docs/guides/auth/sessions)
+
+## Cierre de sesión con Auth indisponible
+
+El 30 de noviembre de 2026 se probó el panel por HTTPS en staging local con cuentas sintéticas en AAL2. Un proxy de loopback devolvió HTTP 503 en los endpoints seleccionados. El resto del tráfico llegó a los servicios reales de Auth y PostgREST. Antes de aplicar la nueva migración, se restauró el respaldo de las 22 versiones anteriores en otra base de la instancia local. Coincidieron el inventario y los permisos efectivos. También se restauraron los ocho archivos de Storage y se verificaron sus SHA-256. Los archivos de recuperación se conservaron en `~/.local/share/haiti-staging-backups/pre-logout-fallback.yyov8cqN`.
+
+La migración `20261130100927_panel_logout_fallback.sql` añadió un RPC que identifica la sesión por el JWT validado por PostgREST y solo puede eliminarla si pertenece a la cuenta autenticada. PostgreSQL elimina por cascada sus tokens de renovación. El RPC admite repetir el cierre, concede ejecución a `authenticated` y mantiene la tabla `auth.sessions` fuera del alcance directo de ese rol. El panel intenta primero la revocación por Auth y usa el RPC como respaldo. Si ambos servicios fallan, responde `503 logout_unconfirmed`, borra las cookies y muestra un aviso. Si el navegador pierde la respuesta, la vista privada se cierra y se ofrece reintentar. [Migración](../supabase/migrations/20261130100927_panel_logout_fallback.sql) · [Flujo de cierre](../apps/admin-web/src/app/api/panel/session/route.ts)
+
+| Prueba después del MFA | Respuesta del panel | Evidencia en Supabase |
+| --- | --- | --- |
+| Antes de la corrección, Auth rechazó `/logout` con 503 | 200 `signed_out`, dos cookies borradas | Quedó una sesión activa y `has_role('admin')` siguió devolviendo `true`. |
+| Control después de la corrección, Auth operativo | 200 `signed_out`, dos cookies borradas | Cero sesiones y ninguna llamada al RPC de respaldo. |
+| Después de la corrección, falló `/logout` o no respondió ninguna ruta de Auth | RPC de respaldo HTTP 200, cierre HTTP 200, dos cookies borradas | Cero sesiones. Con el JWT anterior aún vigente, la API del panel devolvió 403, `/retiros` devolvió 307 y `has_role('admin')` devolvió `false`. Auth rechazó la renovación con 400. |
+| Después de la corrección, fallaron Auth y el RPC | 503 `logout_unconfirmed`, dos cookies borradas | La sesión seguía activa durante el fallo doble. Se revocó al restablecer Auth y repetir el cierre con la cuenta de prueba. |
+
+La cuenta, su rol y sus sesiones se eliminaron en cada caso. Pasaron ESLint, la compilación, 10 pruebas del panel, dos pruebas HTTP de integración y 11 suites SQL. La prueba SQL de MFA comprobó el alcance del permiso, el rechazo de sesiones ajenas y claims inválidos y que otra sesión de la misma cuenta permaneciera intacta. Staging local quedó con 23 migraciones. La ejecución se limitó al staging aislado y el informe no certifica el comportamiento del RPC en el Supabase alojado. [Pruebas HTTP](../apps/admin-web/tests/panel-http.integration.mjs) · [Prueba SQL](../supabase/tests/prueba_mfa_admin.sql)

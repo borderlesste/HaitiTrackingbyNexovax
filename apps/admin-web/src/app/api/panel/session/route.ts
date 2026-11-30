@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import {
   allowPanelLogin, createPanelClient, getPanelAccess, limitedBody, panelAccessToken,
-  panelEvent, panelJson, readPanelSession, sameOrigin, setPanelSession,
+  panelEvent, panelJson, readPanelSession, revokePanelSession, sameOrigin, setPanelSession,
 } from "@/lib/panel-server";
 
 export async function POST(request: NextRequest) {
@@ -17,20 +17,17 @@ export async function POST(request: NextRequest) {
     return panelJson({ status: "error" }, 400);
   }
 
+  if (body.action === "logout") {
+    const revoked = await Promise.resolve()
+      .then(() => revokePanelSession(createPanelClient(), request))
+      .catch(() => false);
+    if (!revoked) panelEvent("logout_unconfirmed");
+    const response = revoked ? panelJson({ status: "signed_out" }) : panelJson({ status: "logout_unconfirmed" }, 503);
+    return setPanelSession(response, null);
+  }
+
   try {
     const client = createPanelClient();
-    if (body.action === "logout") {
-      try {
-        if (await readPanelSession(client, request)) {
-          const { error } = await client.auth.signOut({ scope: "local" });
-          if (error) panelEvent("provider_logout_failed");
-        }
-      } catch {
-        panelEvent("provider_logout_failed");
-      }
-      return setPanelSession(panelJson({ status: "signed_out" }), null);
-    }
-
     let session;
     if (body.action === "login") {
       const { email, password } = body;
