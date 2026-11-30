@@ -1,4 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "ignoreCommand": "git log -1 --format=%s | grep -Fxq 'security: revoke MFA sessions when Auth is unavailable'"
+  "ignoreCommand": "git log -1 --format=%s | grep -Fxq 'docs: record Vercel Preview MFA verification'"
 }

@@ -139,3 +139,13 @@ La migración `20261130100927_panel_logout_fallback.sql` añadió un RPC que ide
 | Después de la corrección, fallaron Auth y el RPC | 503 `logout_unconfirmed`, dos cookies borradas | La sesión seguía activa durante el fallo doble. Se revocó al restablecer Auth y repetir el cierre con la cuenta de prueba. |
 
 La cuenta, su rol y sus sesiones se eliminaron en cada caso. Pasaron ESLint, la compilación, 10 pruebas del panel, dos pruebas HTTP de integración y 11 suites SQL. La prueba SQL de MFA comprobó el alcance del permiso, el rechazo de sesiones ajenas y claims inválidos y que otra sesión de la misma cuenta permaneciera intacta. Staging local quedó con 23 migraciones. La ejecución se limitó al staging aislado y el informe no certifica el comportamiento del RPC en el Supabase alojado. [Pruebas HTTP](../apps/admin-web/tests/panel-http.integration.mjs) · [Prueba SQL](../supabase/tests/prueba_mfa_admin.sql)
+
+## Prueba del cierre con Auth indisponible desde Vercel Preview
+
+El 30 de noviembre de 2026 Vercel compiló los 66 archivos del panel exportados del commit `209661924a4a8e4a1c6dbf9aa4120056d4fa5446`. El hash SHA-256 del manifiesto fue `9d242755f8bb86a3f373535baadd6c6bb5922138294db1dfbce56515200ba5ae`. El despliegue `dpl_4px6SBJoZxReuS8MzUpmUVkwUsXm` quedó listo en Preview. Durante la prueba, el panel se conectó por un túnel HTTPS temporal al Supabase local con las 23 migraciones. El proxy respondió 401 sin credencial y 404 en rutas de administración de Auth. Solo permitió las operaciones necesarias para la cuenta sintética. [Preview de la prueba](https://haiti-tracking-admin-mfa-qa.vercel.app/) · [Commit probado](https://github.com/borderlesste/HaitiTrackingbyNexovax/commit/209661924a4a8e4a1c6dbf9aa4120056d4fa5446)
+
+- Inicio por HTTPS con HSTS, contraseña HTTP 200 en AAL1 y API privilegiada HTTP 403. La verificación TOTP devolvió 200 y la API permitió el acceso en AAL2.
+- El proxy devolvió 503 en `/auth/v1/logout` para la sesión sintética. La llamada de control confirmó que la sesión seguía activa. El cierre en el Preview obtuvo 200 del RPC de respaldo, devolvió 200 y borró ambas cookies. La sesión pasó de una a cero en `auth.sessions`.
+- Con el JWT anterior aún vigente, la API del panel devolvió 403 y `/retiros` devolvió 307. PostgREST devolvió `false` para el rol de administrador y Auth rechazó el token de renovación con 400.
+
+Se eliminaron la cuenta y su rol, se restauraron las cuatro variables de Preview y se revocó el enlace temporal de Vercel. Cerrado el túnel, el despliegue queda disponible como evidencia y su conexión al Supabase local queda inactiva. Se confirmó que el alias de producción y el Preview anterior conservaban sus respectivos despliegues.
