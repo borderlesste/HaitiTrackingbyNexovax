@@ -97,21 +97,13 @@ class ContributionService {
 
   Future<void> _send(ContributionDraft d) async {
     final uid = d.userId;
-    final file = File(d.photoPath);
-    final type = await inspectEvidence(file);
-    if (_db.auth.currentUser?.id != uid) throw const AuthException('La sesión cambió');
-
-    // Antes todos los borradores usaban .jpg, incluso si contenían PNG.
-    final extension = d.photoPath.endsWith('.jpg') ? 'jpg' : type.extension;
-    final objectPath = '$uid/${d.id}.$extension';
-    try {
-      await _db.storage.from('evidence').upload(objectPath, file,
-          fileOptions: FileOptions(contentType: type.mimeType));
-    } on StorageException catch (e) {
-      // Si ya se subió en un intento anterior, seguimos.
-      final already = e.statusCode == '409' || e.message.toLowerCase().contains('exists');
-      if (!already) rethrow;
-    }
+    final objectPath = await uploadEvidence(
+      _db,
+      File(d.photoPath),
+      purpose: EvidencePurpose.contribution,
+      userId: uid,
+      objectId: d.id,
+    );
 
     if (_db.auth.currentUser?.id != uid) throw const AuthException('La sesión cambió');
     try {

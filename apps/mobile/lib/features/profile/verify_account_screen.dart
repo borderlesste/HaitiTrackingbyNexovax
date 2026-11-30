@@ -3,9 +3,9 @@ import 'package:haiti_tracking/core/i18n.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/account.dart';
+import '../../core/auth_security.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';
-import '../auth/login_screen.dart';
 import 'moncash_settings_screen.dart';
 
 /// Verificación de la cuenta: teléfono (SMS, se pide al retirar) y correo (enlace).

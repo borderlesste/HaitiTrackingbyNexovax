@@ -68,7 +68,7 @@ begin
   end if;
   select id into strict pending_id from public.request_withdrawal(5, gen_random_uuid());
 
-  perform set_config('request.jwt.claims', jsonb_build_object('sub', staff_id, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', jsonb_build_object('sub', staff_id, 'role', 'authenticated', 'aal', 'aal2', 'session_id', foreign_session)::text, true);
   if (public.admin_process_withdrawal(withdrawal_id, 'PROCESSING')).status is distinct from 'PROCESSING' then
     raise exception 'El administrador debe poder procesar la solicitud verificada';
   end if;

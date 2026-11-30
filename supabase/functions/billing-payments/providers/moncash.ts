@@ -7,6 +7,11 @@ export type MoncashConfig = { clientId: string; clientSecret: string; live: bool
 
 type MoncashPayment = { reference?: string; transaction_id?: string | number; cost?: string | number; message?: string; payer?: string | number };
 
+function tokenTime(value: string | undefined) {
+  const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}):(\d{3})$/.exec(value ?? "");
+  return match ? Date.parse(`${match[1]}T${match[2]}.${match[3]}Z`) : NaN;
+}
+
 export function moncashHosts(live: boolean) {
   const host = live ? "https://moncashbutton.digicelgroup.com" : "https://sandbox.moncashbutton.digicelgroup.com";
   return { api: host + "/Api", gateway: host + "/Moncash-middleware" };
@@ -63,10 +68,17 @@ export class MoncashProvider implements PaymentProvider {
     if (input.currency !== "HTG") throw new Error("MonCash solo cobra en HTG");
     const res = await this.call("/v1/CreatePayment", { amount: Number(decimal2(input.amount)), orderId: input.orderId });
     if (!res.ok) throw new Error(`MonCash CreatePayment ${res.status}`);
-    const body = await res.json() as { payment_token?: { token?: string } };
+    const body = await res.json() as { payment_token?: { token?: string; created?: string; expired?: string } };
     const token = body.payment_token?.token;
-    if (!token) throw new Error("MonCash no devolvió token de pago");
-    return { providerRef: null, url: `${this.hosts.gateway}/Payment/Redirect?token=${encodeURIComponent(token)}` };
+    const lifetime = tokenTime(body.payment_token?.expired) - tokenTime(body.payment_token?.created);
+    if (!token || !Number.isFinite(lifetime) || lifetime <= 0 || lifetime > 86_400_000) {
+      throw new Error("MonCash no devolvió un token de pago con vencimiento válido");
+    }
+    return {
+      providerRef: null,
+      url: `${this.hosts.gateway}/Payment/Redirect?token=${encodeURIComponent(token)}`,
+      expiresAt: new Date(this.now() + lifetime).toISOString(),
+    };
   }
 
   private confirmation(payment: MoncashPayment | undefined, expectedOrder: string | null): Confirmation | null {
@@ -75,7 +87,7 @@ export class MoncashProvider implements PaymentProvider {
     const ok = String(payment.message ?? "").toLowerCase() === "successful";
     return {
       orderId: String(payment.reference),
-      status: ok ? "paid" : "failed",
+      status: ok ? "paid" : "pending",
       amount: decimal2(payment.cost),
       currency: "HTG",
       providerRef: payment.transaction_id != null ? String(payment.transaction_id) : null,
@@ -85,7 +97,7 @@ export class MoncashProvider implements PaymentProvider {
 
   async lookup(attempt: { orderId: string }): Promise<Confirmation | null> {
     const res = await this.call("/v1/RetrieveOrderPayment", { orderId: attempt.orderId });
-    if (res.status === 404 || res.status === 400) return null; // aún sin pagar
+    if (res.status === 404) return null; // aún sin pagar
     if (!res.ok) throw new Error(`MonCash RetrieveOrderPayment ${res.status}`);
     return this.confirmation((await res.json() as { payment?: MoncashPayment }).payment, attempt.orderId);
   }
@@ -95,6 +107,7 @@ export class MoncashProvider implements PaymentProvider {
     const res = await this.call("/v1/RetrieveTransactionPayment", { transactionId });
     if (res.status === 404 || res.status === 400) return null;
     if (!res.ok) throw new Error(`MonCash RetrieveTransactionPayment ${res.status}`);
-    return this.confirmation((await res.json() as { payment?: MoncashPayment }).payment, null);
+    const confirmation = this.confirmation((await res.json() as { payment?: MoncashPayment }).payment, null);
+    return confirmation?.providerRef === transactionId ? confirmation : null;
   }
 }

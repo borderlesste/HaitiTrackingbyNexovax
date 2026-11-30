@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { Download } from "lucide-react";
 import Modal from "@/components/ui/Modal";
 import { fmtDate, supabase } from "@/lib/supabase";
 
@@ -38,11 +38,6 @@ type Est = {
   updated_at: string;
 };
 
-async function openSigned(path: string) {
-  const { data } = await supabase.storage.from("evidence").createSignedUrl(path, 300);
-  if (data?.signedUrl) window.open(data.signedUrl, "_blank", "noopener");
-}
-
 function tag(status: string) {
   return <span className={`tag s-${status === "PENDING" ? "SUBMITTED" : status}`}>{ES[status] ?? status}</span>;
 }
@@ -60,6 +55,20 @@ export function DocumentsSection() {
   useEffect(() => {
     Promise.resolve().then(load);
   }, [load]);
+
+  async function downloadDocument(path: string) {
+    const { data, error } = await supabase.storage.from("evidence").createSignedUrl(path, 300, { download: true });
+    if (error || !data?.signedUrl) {
+      setError("No se pudo descargar el documento.");
+      return;
+    }
+    setError(null);
+    const link = document.createElement("a");
+    link.href = data.signedUrl;
+    link.referrerPolicy = "no-referrer";
+    link.download = "";
+    link.click();
+  }
 
   async function review(d: Doc, decision: "APPROVED" | "REJECTED") {
     let reason: string | null = null;
@@ -90,8 +99,8 @@ export function DocumentsSection() {
               <td>
                 {DOC_ES[d.doc_type] ?? d.doc_type}
                 <div>
-                  <button className="btn small" onClick={() => openSigned(d.storage_path)}>
-                    <ExternalLink size={12} /> {d.file_name || "Ver archivo"}
+                  <button className="btn small" onClick={() => downloadDocument(d.storage_path)}>
+                    <Download size={12} /> {d.file_name ? `Descargar ${d.file_name}` : "Descargar archivo"}
                   </button>
                 </div>
               </td>

@@ -21,14 +21,15 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
   execute 'set local role authenticated';
 
+  insert into storage.objects (bucket_id, name) values ('evidence', uid::text || '/' || k::text || '.jpg');
   insert into public.mission_contributions (idempotency_key, mission_id, name, category, address_reference, location, accuracy_m, captured_at, photo_paths)
   values (k, mid, 'Mini Market Delmas 33', 'Tienda / Mini Market', 'Frente a la estación', 'SRID=4326;POINT(-72.2970 18.5405)', 6, now(), array[uid::text || '/' || k::text || '.jpg']);
   select count(*) into n from public.mission_contributions where user_id = uid and status = 'SUBMITTED';
   r := r || ' | 2 aporte enviado=' || n;
 
   begin
-    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at)
-    values (k, mid, 'Reintento', 'Otro', 'SRID=4326;POINT(-72.2970 18.5405)', now());
+    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at, photo_paths)
+    values (k, mid, 'Reintento', 'Otro', 'SRID=4326;POINT(-72.2970 18.5405)', now(), array[uid::text || '/' || k::text || '.jpg']);
     r := r || ' | 3 reintento duplicado=FALLO';
   exception when unique_violation then r := r || ' | 3 reintento no duplica=OK';
   end;

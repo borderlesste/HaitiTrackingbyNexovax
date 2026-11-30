@@ -6,12 +6,12 @@
 //   GET  /stripe/return    página de regreso de Stripe Checkout
 //   GET  /moncash/return   URL de retorno configurada en el portal MonCash Business (?transactionId=…)
 //
-// El importe y la moneda los fija la base de datos (start_invoice_payment). Una factura solo se marca
+// El importe y la moneda los fija la base de datos (begin_invoice_checkout). Una factura solo se marca
 // pagada con la confirmación del proveedor consultada servidor a servidor o con un webhook firmado,
 // y record_invoice_payment compara el monto exacto y es idempotente.
 import type { MoncashProvider } from "./providers/moncash.ts";
 import { sessionConfirmation, type StripeProvider, type StripeSession, verifyStripeSignature } from "./providers/stripe.ts";
-import type { Confirmation, Fetch, PaymentProvider, ProviderId } from "./providers/types.ts";
+import type { Confirmation, Currency, Fetch, PaymentProvider, ProviderId } from "./providers/types.ts";
 
 export type BillingConfig = {
   url: string;
@@ -24,13 +24,42 @@ export type BillingConfig = {
 };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const checkoutMessages = new Set([
+  "Este método de pago no está disponible", "Factura no encontrada", "Esta factura ya no está pendiente",
+  "Esta factura no requiere pago", "Demasiados intentos. Espera unos minutos.", "Tasa de cambio no configurada",
+]);
+type CheckoutAttempt = {
+  state: "create" | "reuse";
+  payment_id: string;
+  order_id: string;
+  amount: string;
+  currency: Currency;
+  invoice_number: string;
+  description: string;
+  checkout_url: string | null;
+} | { state: "active" } | {
+  state: "reconcile";
+  payment_id: string;
+  provider: ProviderId;
+  order_id: string;
+  provider_ref: string | null;
+};
 
 function json(status: number, value: Record<string, unknown>) {
   return Response.json(value, { status, headers: { "cache-control": "no-store" } });
 }
 
 function page(status: number, text: string) {
-  return new Response(text + "\n", { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  return new Response(text + "\n", { status, headers: {
+    "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  } });
+}
+
+function throttled(seconds: number) {
+  const response = json(429, { error: "too_many_requests", message: "Espera unos segundos antes de volver a verificar el pago." });
+  response.headers.set("retry-after", String(seconds));
+  return response;
 }
 
 async function readBody(request: Request, limit: number): Promise<string> {
@@ -77,13 +106,19 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
     return (text ? JSON.parse(text) : null) as T;
   }
 
-  async function sessionUser(request: Request): Promise<string | null> {
+  async function sessionUser(request: Request) {
     const authorization = request.headers.get("authorization");
     if (!authorization?.match(/^Bearer [\w.-]+$/i)) return null;
     const res = await supabase("/auth/v1/user", { headers: userHeaders(authorization) });
     if (!res.ok) return null;
     const user = await res.json() as { id?: string; is_anonymous?: boolean };
-    return user.id && uuid.test(user.id) && !user.is_anonymous ? authorization : null;
+    return user.id && uuid.test(user.id) && !user.is_anonymous ? { authorization, userId: user.id } : null;
+  }
+
+  async function claimLookup(subject: { p_transaction: string } | { p_account: string }) {
+    const retry = await serviceRpc<number>("claim_billing_lookup", subject);
+    if (!Number.isInteger(retry) || retry < -1 || retry > 60) throw new Error("Invalid lookup budget");
+    return retry;
   }
 
   /** Aplica una confirmación del proveedor. Devuelve el resultado de record_invoice_payment. */
@@ -95,38 +130,64 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
       });
     }
     if (c.status === "failed" || c.status === "expired") {
-      await serviceRpc("fail_invoice_payment", {
+      await serviceRpc("confirm_invoice_checkout_closed", {
         p_provider: provider, p_order_id: c.orderId, p_status: c.status === "failed" ? "FAILED" : "EXPIRED",
-        p_error: c.status === "failed" ? "Rechazado por el proveedor" : "Venció sin pagar",
       });
     }
     return c.status;
   }
 
   async function checkout(request: Request) {
-    const authorization = await sessionUser(request);
-    if (!authorization) return json(401, { error: "session_required" });
+    const session = await sessionUser(request);
+    if (!session) return json(401, { error: "session_required" });
     let body: Record<string, unknown>;
     try {
       body = await readJson(request);
     } catch {
       return json(400, { error: "invalid_input" });
     }
-    const providerId = body.provider as ProviderId;
-    const provider = providers[providerId];
     if (typeof body.invoice_id !== "string" || !uuid.test(body.invoice_id)) return json(400, { error: "invalid_input" });
+    const providerId = body.provider;
+    const provider = providerId === "moncash" || providerId === "stripe" ? providers[providerId] : undefined;
     if (!provider) return json(400, { error: "provider_unavailable", message: "Este método de pago no está disponible." });
 
-    const started = await supabase("/rest/v1/rpc/start_invoice_payment", {
+    const start = () => supabase("/rest/v1/rpc/begin_invoice_checkout", {
       method: "POST",
-      headers: userHeaders(authorization),
+      headers: userHeaders(session.authorization),
       body: JSON.stringify({ p_invoice: body.invoice_id, p_provider: providerId }),
     });
+    let started = await start();
+    let p = started.ok ? await started.json() as CheckoutAttempt : null;
+    const active = () => json(409, {
+      error: "checkout_active", message: "Hay un pago en curso. Usa el enlace anterior o vuelve a intentar cuando venza.",
+    });
+    if (p?.state === "reconcile") {
+      const previous = providers[p.provider];
+      if (!previous) return active();
+      const retry = await claimLookup({ p_account: session.userId });
+      if (retry > 0) return throttled(retry);
+      const confirmation = await previous.lookup({ orderId: p.order_id, providerRef: p.provider_ref });
+      if (confirmation?.status === "paid") {
+        await apply(p.provider, confirmation, null, { source: "checkout" });
+        return json(409, { error: "checkout_reconciled", message: "Se recibió un pago para la factura. Actualiza su estado antes de reintentar." });
+      }
+      if (confirmation?.status !== "expired" && !(p.provider === "moncash" && confirmation === null)) return active();
+      await serviceRpc("retire_invoice_checkout", { p_payment: p.payment_id });
+      started = await start();
+      p = started.ok ? await started.json() as CheckoutAttempt : null;
+    }
     if (!started.ok) {
       const err = await started.json().catch(() => ({})) as { message?: string };
-      return json(started.status >= 500 ? 503 : 400, { error: "cannot_start", message: err.message ?? "No se pudo iniciar el pago." });
+      const message = started.status < 500 && typeof err.message === "string" && checkoutMessages.has(err.message)
+        ? err.message : "No se pudo iniciar el pago.";
+      const status = started.status >= 500 ? 503 : message === "Demasiados intentos. Espera unos minutos." ? 429 : 400;
+      return json(status, { error: "cannot_start", message });
     }
-    const p = await started.json() as { payment_id: string; order_id: string; amount: string; currency: "HTG" | "USD"; invoice_number: string; description: string };
+    if (!p || p.state === "active" || p.state === "reconcile") return active();
+    if (p.state === "reuse" && p.checkout_url) {
+      return json(200, { payment_id: p.payment_id, url: p.checkout_url, amount: p.amount, currency: p.currency });
+    }
+    if (p.state !== "create") return active();
 
     let url: string;
     try {
@@ -135,17 +196,19 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
         invoiceNumber: p.invoice_number, description: p.description, functionUrl: config.functionUrl,
       });
       url = co.url;
-      await serviceRpc("attach_payment_checkout", { p_payment: p.payment_id, p_provider_ref: co.providerRef, p_url: co.url });
+      await serviceRpc("store_invoice_checkout", {
+        p_payment: p.payment_id, p_provider_ref: co.providerRef, p_url: co.url, p_expires_at: co.expiresAt,
+      });
     } catch {
-      await serviceRpc("fail_invoice_payment", { p_provider: providerId, p_order_id: p.order_id, p_status: "FAILED", p_error: "El proveedor no respondió" }).catch(() => {});
+      await serviceRpc("retire_invoice_checkout", { p_payment: p.payment_id }).catch(() => {});
       return json(502, { error: "provider_error", message: "El procesador de pagos no respondió. Inténtalo de nuevo." });
     }
     return json(200, { payment_id: p.payment_id, url, amount: p.amount, currency: p.currency });
   }
 
   async function verify(request: Request) {
-    const authorization = await sessionUser(request);
-    if (!authorization) return json(401, { error: "session_required" });
+    const session = await sessionUser(request);
+    if (!session) return json(401, { error: "session_required" });
     let body: Record<string, unknown>;
     try {
       body = await readJson(request);
@@ -154,12 +217,14 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
     }
     if (typeof body.payment_id !== "string" || !uuid.test(body.payment_id)) return json(400, { error: "invalid_input" });
     // La lectura con la sesión del cliente respeta RLS: solo ve sus propios intentos.
-    const read = () => supabase(`/rest/v1/invoice_payments?id=eq.${body.payment_id}&select=id,provider,order_id,provider_ref,status`, { headers: userHeaders(authorization) })
+    const read = () => supabase(`/rest/v1/invoice_payments?id=eq.${body.payment_id}&select=id,provider,order_id,provider_ref,status`, { headers: userHeaders(session.authorization) })
       .then((r) => r.ok ? r.json() as Promise<{ provider: ProviderId; order_id: string; provider_ref: string | null; status: string }[]> : []);
     const [pay] = await read();
     if (!pay) return json(404, { error: "not_found" });
     const provider = providers[pay.provider];
     if (provider && (pay.status === "CREATED" || pay.status === "EXPIRED")) {
+      const retry = await claimLookup({ p_account: session.userId });
+      if (retry > 0) return throttled(retry);
       const c = await provider.lookup({ orderId: pay.order_id, providerRef: pay.provider_ref });
       if (c) await apply(pay.provider, c, null, { source: "verify" });
     }
@@ -189,15 +254,9 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
     return json(200, { received: true, result });
   }
 
-  async function stripeReturn(url: URL) {
+  function stripeReturn(url: URL) {
     if (url.searchParams.has("cancelled")) return page(200, "Pago cancelado. Puedes volver a la aplicación Haiti Tracking.");
-    const id = url.searchParams.get("session_id") ?? "";
-    const session = config.stripe ? await config.stripe.lookupSession(id) : null;
-    const c = session && sessionConfirmation(session, null);
-    if (c) await apply("stripe", c, null, { source: "return" });
-    return page(200, c?.status === "paid"
-      ? "Pago recibido. Ya puedes volver a la aplicación Haiti Tracking."
-      : "Estamos confirmando tu pago. Vuelve a la aplicación y pulsa «Verificar pago».");
+    return page(200, "Vuelve a la aplicación Haiti Tracking y pulsa «Verificar pago» para consultar el estado.");
   }
 
   async function moncashReturn(request: Request, url: URL) {
@@ -213,12 +272,15 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
       }
     }
     if (!transactionId || !/^[0-9A-Za-z-]{1,40}$/.test(transactionId)) return page(400, "Falta la referencia de MonCash.");
-    // El aviso no está firmado: solo sirve para saber qué consultar.
-    const c = await config.moncash.lookupTransaction(transactionId);
-    const result = c ? await apply("moncash", c, "txn:" + transactionId, { source: "return", transaction_id: transactionId }) : "pending";
-    return page(200, result === "paid" || result === "already_paid" || result === "duplicate_event"
-      ? "Pago MonCash recibido. Ya puedes volver a la aplicación Haiti Tracking."
-      : "Estamos confirmando tu pago MonCash. Vuelve a la aplicación y pulsa «Verificar pago».");
+    const retry = await claimLookup({ p_transaction: transactionId });
+    const response = page(retry > 0 ? 429 : 200, "Vuelve a la aplicación Haiti Tracking y pulsa «Verificar pago» para consultar el estado.");
+    if (retry > 0) response.headers.set("retry-after", String(retry));
+    if (retry === 0) {
+      // El aviso no está firmado: solo sirve para saber qué consultar.
+      const c = await config.moncash.lookupTransaction(transactionId);
+      if (c) await apply("moncash", c, "txn:" + transactionId, { source: "return", transaction_id: transactionId });
+    }
+    return response;
   }
 
   return async (request: Request): Promise<Response> => {
@@ -228,7 +290,7 @@ export function createBillingHandler(config: BillingConfig, supabaseFetch: Fetch
       if (request.method === "POST" && route === "/checkout") return await checkout(request);
       if (request.method === "POST" && route === "/verify") return await verify(request);
       if (request.method === "POST" && route === "/stripe/webhook") return await stripeWebhook(request);
-      if (request.method === "GET" && route === "/stripe/return") return await stripeReturn(url);
+      if (request.method === "GET" && route === "/stripe/return") return stripeReturn(url);
       if ((request.method === "GET" || request.method === "POST") && route === "/moncash/return") return await moncashReturn(request, url);
       return json(404, { error: "not_found" });
     } catch {

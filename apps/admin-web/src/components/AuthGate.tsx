@@ -2,8 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { Session } from "@supabase/supabase-js";
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Banknote,
   BarChart3,
@@ -27,51 +26,48 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react";
-import { getPanelAccess, supabase, type PanelAccess, type Role } from "@/lib/supabase";
+import { clearLegacyPanelSession, panelAction, type PanelSession, type Role } from "@/lib/supabase";
 
-const RolesContext = createContext<Role[]>([]);
-export const useRoles = () => useContext(RolesContext);
+const PanelContext = createContext<{ roles: Role[]; userId?: string }>({ roles: [] });
+export const useRoles = () => useContext(PanelContext).roles;
+export const usePanelUserId = () => useContext(PanelContext).userId;
 
 export default function AuthGate({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [ready, setReady] = useState(false);
-  const [accessFor, setAccessFor] = useState<{ token: string; access: PanelAccess } | null>(null);
+  const [session, setSession] = useState<PanelSession | null>(null);
 
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      setReady(true);
-    });
-    return () => data.subscription.unsubscribe();
+    clearLegacyPanelSession();
+    let active = true;
+    async function refresh() {
+      const result = await panelAction("read");
+      if (active) setSession((previous) => result.status === "error" && previous ? previous : result);
+    }
+    void refresh();
+    const interval = window.setInterval(refresh, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
   }, []);
 
-  const token = session?.access_token;
-  useEffect(() => {
-    if (!token) return;
-    let active = true;
-    void getPanelAccess(token)
-      .catch((): PanelAccess => ({ status: "error" }))
-      .then((access) => {
-        if (active) setAccessFor({ token, access });
-      });
-    return () => { active = false; };
-  }, [token]);
+  async function signOut() {
+    const result = await panelAction("logout");
+    if (result.status === "signed_out") setSession(result);
+  }
 
-  if (!ready) return <div className="center muted">Cargando…</div>;
-  if (!session) return <Login />;
-  const access = accessFor?.token === token ? accessFor?.access : undefined;
-  if (!access) return <div className="center muted">Comprobando permisos…</div>;
-  if (access.status === "verify") return <MfaVerify />;
-  if (access.status === "enroll") return <MfaEnroll />;
-  if (access.status !== "allowed") {
+  if (!session) return <div className="center muted">Cargando…</div>;
+  if (session.status === "signed_out") return <Login onResult={setSession} />;
+  if (session.status === "verify") return <MfaVerify onResult={setSession} signOut={signOut} />;
+  if (session.status === "enroll") return <MfaEnroll onResult={setSession} signOut={signOut} />;
+  if (session.status !== "allowed") {
     return (
       <div className="center login-bg">
         <div className="card narrow">
           <h2>Sin acceso</h2>
-          <p>{access.status === "error"
+          <p>{session.status === "error"
             ? "No pudimos comprobar tus permisos. Recarga la página o inicia sesión de nuevo."
             : "La cuenta no tiene rol de administrador ni de moderador."}</p>
-          <button className="btn" onClick={() => supabase.auth.signOut()}>
+          <button className="btn" onClick={signOut}>
             Cerrar sesión
           </button>
         </div>
@@ -79,11 +75,11 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     );
   }
   return (
-    <RolesContext.Provider value={access.roles}>
-      <Shell email={session.user.email ?? ""} roles={access.roles}>
+    <PanelContext.Provider value={session}>
+      <Shell email={session.email ?? ""} roles={session.roles} signOut={signOut}>
         {children}
       </Shell>
-    </RolesContext.Provider>
+    </PanelContext.Provider>
   );
 }
 
@@ -128,7 +124,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
   },
 ];
 
-function Shell({ children, email, roles }: { children: ReactNode; email: string; roles: Role[] }) {
+function Shell({ children, email, roles, signOut }: { children: ReactNode; email: string; roles: Role[]; signOut: () => void }) {
   const path = usePathname();
   const isAdmin = roles.includes("admin");
   const routeRequiresAdmin = NAV.some(({ items }) => items.some((item) => item.adminOnly && item.href === path));
@@ -165,7 +161,7 @@ function Shell({ children, email, roles }: { children: ReactNode; email: string;
           <div className="small muted">
             <ShieldCheck size={12} /> {roles.join(", ")}
           </div>
-          <button className="btn ghost small" onClick={() => supabase.auth.signOut()}>
+          <button className="btn ghost small" onClick={signOut}>
             <LogOut size={14} /> Salir
           </button>
         </div>
@@ -185,7 +181,9 @@ function Shell({ children, email, roles }: { children: ReactNode; email: string;
   );
 }
 
-function Login() {
+type AuthProps = { onResult: (session: PanelSession) => void; signOut: () => void };
+
+function Login({ onResult }: Pick<AuthProps, "onResult">) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -196,14 +194,11 @@ function Login() {
     if (busy) return;
     setBusy(true);
     setError(null);
-    try {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) setError("No se pudo iniciar sesión. Verifica tus credenciales o inténtalo más tarde.");
-    } catch {
+    const result = await panelAction("login", { email, password });
+    setBusy(false);
+    if (result.status === "error" || result.status === "denied") {
       setError("No se pudo iniciar sesión. Verifica tus credenciales o inténtalo más tarde.");
-    } finally {
-      setBusy(false);
-    }
+    } else onResult(result);
   }
 
   return (
@@ -230,7 +225,7 @@ function Login() {
   );
 }
 
-function MfaVerify() {
+function MfaVerify({ onResult, signOut }: AuthProps) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -239,15 +234,10 @@ function MfaVerify() {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { data } = await supabase.auth.mfa.listFactors();
-    const factor = data?.totp?.[0];
-    if (!factor) {
-      setBusy(false);
-      return setError("No hay un autenticador registrado.");
-    }
-    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.trim() });
+    const result = await panelAction("verify", { code: code.trim() });
     setBusy(false);
-    if (error) setError("Código incorrecto o caducado.");
+    if (result.status === "error") setError("No se pudo verificar el código. Inténtalo de nuevo.");
+    else onResult(result);
   }
 
   return (
@@ -260,36 +250,26 @@ function MfaVerify() {
         <input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus required className="code" />
         {error && <p className="error">{error}</p>}
         <button className="btn primary" disabled={busy}>{busy ? "Verificando…" : "Verificar"}</button>
-        <button type="button" className="btn" onClick={() => supabase.auth.signOut()}>Cancelar</button>
+        <button type="button" className="btn" onClick={signOut}>Cancelar</button>
       </form>
     </div>
   );
 }
 
-function MfaEnroll() {
-  const [factor, setFactor] = useState<{ id: string; qr: string; secret: string } | null>(null);
+function MfaEnroll({ onResult, signOut }: AuthProps) {
+  const [factor, setFactor] = useState<PanelSession["factor"]>();
+  const enrollment = useRef<Promise<PanelSession> | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
-    void (async () => {
-      // Limpia altas anteriores que no se terminaron de verificar.
-      const { data: list, error: factorsError } = await supabase.auth.mfa.listFactors();
-      if (factorsError) throw factorsError;
-      for (const f of list?.all ?? []) {
-        if (!active) return;
-        if (f.status === "unverified" && f.factor_type === "totp" && f.friendly_name?.startsWith("Panel ")) {
-          await supabase.auth.mfa.unenroll({ factorId: f.id });
-        }
-      }
+    enrollment.current ??= panelAction("enroll");
+    void enrollment.current.then((result) => {
       if (!active) return;
-      const { data, error } = await supabase.auth.mfa.enroll({ factorType: "totp", friendlyName: `Panel ${new Date().toISOString()}` });
-      if (error || !data) throw error ?? new Error("No se pudo iniciar el registro.");
-      if (active) setFactor({ id: data.id, qr: data.totp.qr_code, secret: data.totp.secret });
-    })().catch(() => {
-      if (active) setError("No se pudo configurar el autenticador. Contacta con el equipo de administración.");
+      if (result.factor) setFactor(result.factor);
+      else setError("No se pudo configurar el autenticador. Contacta con el equipo de administración.");
     });
     return () => { active = false; };
   }, []);
@@ -299,9 +279,10 @@ function MfaEnroll() {
     if (!factor) return;
     setBusy(true);
     setError(null);
-    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.trim() });
+    const result = await panelAction("verify", { factorId: factor.id, code: code.trim() });
     setBusy(false);
-    if (error) setError("Código incorrecto. Comprueba la hora del teléfono y vuelve a intentarlo.");
+    if (result.status === "error") setError("No se pudo verificar el código. Comprueba la hora del teléfono e inténtalo de nuevo.");
+    else onResult(result);
   }
 
   return (
@@ -327,7 +308,7 @@ function MfaEnroll() {
           !error && <p className="muted">Preparando…</p>
         )}
         {error && <p className="error">{error}</p>}
-        <button type="button" className="btn" onClick={() => supabase.auth.signOut()}>Cancelar</button>
+        <button type="button" className="btn" onClick={signOut}>Cancelar</button>
       </form>
     </div>
   );

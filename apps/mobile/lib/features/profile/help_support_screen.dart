@@ -231,6 +231,7 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
 
   Future<void> _send() async {
     if (!_form.currentState!.validate()) return;
+    final message = _message.text.trim();
     setState(() {
       _busy = true;
       _error = null;
@@ -243,7 +244,7 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
             ? 'CONTRIBUTION'
             : (widget.withdrawalId != null ? 'WITHDRAWAL' : _kindCategory[_kind]),
         'subject': _kind == TicketKind.incident ? 'Incidencia: ${_subject.text.trim()}' : _subject.text.trim(),
-        'message': _message.text.trim(),
+        'message': _kind == TicketKind.deletion && message.isEmpty ? 'Solicitud de eliminación de cuenta.' : message,
         if (widget.contributionId != null || widget.withdrawalId != null)
           'related_id': widget.contributionId ?? widget.withdrawalId,
       });
@@ -251,9 +252,13 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Solicitud enviada. Te responderemos pronto.')));
       Navigator.pop(context, true);
     } on PostgrestException catch (e) {
-      setState(() => _error = e.code == '42P01' ? 'El soporte aún no está activo en el servidor.' : e.message);
+      if (mounted) {
+        setState(() => _error = e.code == '42P01'
+            ? 'El soporte aún no está activo en el servidor.'
+            : 'No se pudo enviar la solicitud.');
+      }
     } catch (_) {
-      setState(() => _error = 'Sin conexión. Inténtalo de nuevo.');
+      if (mounted) setState(() => _error = 'Sin conexión. Inténtalo de nuevo.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -298,7 +303,11 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
                 labelText: trn(deletion ? 'Motivo (opcional, mínimo 5 letras)' : 'Mensaje'),
                 alignLabelWithHint: true,
               ),
-              validator: (v) => (v == null || v.trim().length < 5) ? tr('Escribe al menos 5 letras') : null,
+              validator: (v) {
+                final length = v?.trim().length ?? 0;
+                if (deletion && length == 0) return null;
+                return length < 5 ? tr('Escribe al menos 5 letras') : null;
+              },
             ),
             if (deletion) ...[
               const SizedBox(height: 8),

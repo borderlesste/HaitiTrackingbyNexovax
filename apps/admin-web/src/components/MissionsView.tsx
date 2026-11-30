@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Pause, Pencil, Play, Plus, Square, X } from "lucide-react";
-import { useRoles } from "@/components/AuthGate";
+import { usePanelUserId, useRoles } from "@/components/AuthGate";
 import Modal from "@/components/ui/Modal";
 import PageHead from "@/components/ui/PageHead";
 import { fmtDate, getSetting, MISSION_STATUS_ES, supabase, usd } from "@/lib/supabase";
@@ -198,6 +198,7 @@ export default function MissionsView() {
 }
 
 function MissionForm({ mission, onSaved }: { mission: Mission | null; onSaved: () => void }) {
+  const userId = usePanelUserId();
   const [defaults, setDefaults] = useState<Record<string, number>>(FALLBACK_REWARDS);
   const [type, setType] = useState(mission?.type ?? "NEW_PLACE");
   const [code, setCode] = useState(mission?.code ?? "");
@@ -231,6 +232,7 @@ function MissionForm({ mission, onSaved }: { mission: Mission | null; onSaved: (
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (end < start) return setError("La fecha de fin es anterior a la de inicio.");
+    if (!mission && !userId) return setError("No se pudo identificar la sesión del panel.");
     setBusy(true);
     setError(null);
     const row = {
@@ -255,9 +257,9 @@ function MissionForm({ mission, onSaved }: { mission: Mission | null; onSaved: (
     };
     const { error } = mission
       ? await supabase.from("missions").update(row).eq("id", mission.id)
-      : await supabase.from("missions").insert({ ...row, status: "DRAFT", created_by: (await supabase.auth.getUser()).data.user?.id });
+      : await supabase.from("missions").insert({ ...row, status: "DRAFT", created_by: userId });
     setBusy(false);
-    if (error) setError(error.message.includes("duplicate key") ? "Ya existe una misión con ese código." : error.message);
+    if (error) setError(error.code === "23505" ? "Ya existe una misión con ese código." : error.message);
     else onSaved();
   }
 

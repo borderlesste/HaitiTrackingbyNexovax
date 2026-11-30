@@ -9,6 +9,7 @@ begin
     (adm, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'adm@ejemplo.test', now(), now()),
     (dev, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'dev@ejemplo.test', now(), now());
   insert into public.account_roles (user_id, role) values (adm, 'admin');
+  insert into auth.sessions (id, user_id) values (adm, adm);
   insert into public.places (name, category, commune, location) values ('Farmacia Prueba', 'Farmacia', 'Delmas',
     extensions.st_setsrid(extensions.st_makepoint(-72.3035, 18.5466), 4326)::extensions.geography) returning id into pl;
 
@@ -30,7 +31,7 @@ begin
   end;
 
   -- Admin verifica
-  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2', 'session_id', adm)::text, true);
   perform public.review_organization(org, 'APPROVED');
 
   perform set_config('request.jwt.claims', json_build_object('sub', emp, 'role', 'authenticated')::text, true);
@@ -41,7 +42,7 @@ begin
   select count(*) into n from public.campaign_requests_view where org_id = org;
   r := r || ' | 4 reclamo + campaña creados, campaña visible=' || n;
 
-  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2', 'session_id', adm)::text, true);
   mis := public.review_campaign(cmp, 'APPROVED');
   select count(*) into n from public.missions_admin where id = mis and status = 'DRAFT' and max_participants = 20 and budget_authorized_usd = 5.00;
   r := r || ' | 5 campaña aprobada -> misión borrador=' || n;

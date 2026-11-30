@@ -7,6 +7,7 @@ export type StripeConfig = { secretKey: string; webhookSecret: string };
 export type StripeSession = {
   id: string;
   url?: string | null;
+  expires_at?: number;
   status?: string;
   payment_status?: string;
   amount_total?: number | null;
@@ -60,8 +61,10 @@ export class StripeProvider implements PaymentProvider {
     });
     if (!res.ok) throw new Error(`Stripe checkout ${res.status}`);
     const session = await res.json() as StripeSession;
-    if (!session.url) throw new Error("Stripe no devolvió URL de pago");
-    return { providerRef: session.id, url: session.url };
+    if (!session.url || !session.expires_at || !Number.isSafeInteger(session.expires_at)) {
+      throw new Error("Stripe no devolvió una sesión de pago completa");
+    }
+    return { providerRef: session.id, url: session.url, expiresAt: new Date(session.expires_at * 1000).toISOString() };
   }
 
   async lookup(attempt: { orderId: string; providerRef: string | null }): Promise<Confirmation | null> {

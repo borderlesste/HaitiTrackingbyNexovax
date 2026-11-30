@@ -6,6 +6,7 @@ declare
   contributor uuid := gen_random_uuid();
   other_user uuid := gen_random_uuid();
   staff uuid := gen_random_uuid();
+  admin_user uuid := gen_random_uuid();
   mission uuid;
   organization uuid;
   project uuid;
@@ -20,8 +21,10 @@ begin
   insert into auth.users (id, aud, role, email, phone, phone_confirmed_at)
   values (contributor, 'authenticated', 'authenticated', 'aporte-acl@example.test', '50937000001', now()),
          (other_user, 'authenticated', 'authenticated', 'otro-acl@example.test', null, null),
-         (staff, 'authenticated', 'authenticated', 'staff-acl@example.test', null, null);
-  insert into public.account_roles (user_id, role) values (staff, 'moderator');
+         (staff, 'authenticated', 'authenticated', 'staff-acl@example.test', null, null),
+         (admin_user, 'authenticated', 'authenticated', 'admin-acl@example.test', null, null);
+  insert into public.account_roles (user_id, role) values (staff, 'moderator'), (admin_user, 'admin');
+  insert into auth.sessions (id, user_id) values (staff, staff), (admin_user, admin_user);
   select id into strict mission from public.missions where code = 'MIS-DEL-0001';
   insert into public.mission_contributions
     (mission_id, user_id, idempotency_key, name, category, location, captured_at, photo_paths)
@@ -54,6 +57,13 @@ begin
   if not exists (select 1 from public.missions_nearby(18.5405, -72.297) where id = mission) then
     raise exception 'El catálogo público debe seguir disponible';
   end if;
+  begin
+    insert into public.mission_contributions (mission_id, user_id, idempotency_key, name, category, location, captured_at)
+    values (mission, other_user, gen_random_uuid(), 'Aporte sintético', 'Otro', 'SRID=4326;POINT(-72.297 18.5405)', now());
+    raise exception 'Se aceptó una cuenta ajena en el aporte';
+  exception when insufficient_privilege then
+    if sqlerrm <> 'La cuenta debe coincidir con la sesión' then raise; end if;
+  end;
   begin
     perform public.check_duplicates(18.5405, -72.297, 'Comercio', 251);
     raise exception 'Se aceptó un radio fuera del límite';
@@ -116,10 +126,11 @@ begin
   end if;
   perform set_config('request.jwt.claims', jsonb_build_object('sub', staff, 'role', 'authenticated', 'aal', 'aal1')::text, true);
   if exists (select 1 from public.mission_budgets)
+    or exists (select 1 from public.admin_users())
     or exists (select 1 from storage.objects where name in (evidence, document)) then
-    raise exception 'La sesión de moderación AAL1 no debe ver presupuestos ni evidencia ajena';
+    raise exception 'La sesión de moderación AAL1 no debe ver presupuestos, cuentas ni evidencia ajena';
   end if;
-  perform set_config('request.jwt.claims', jsonb_build_object('sub', staff, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', jsonb_build_object('sub', staff, 'role', 'authenticated', 'aal', 'aal2', 'session_id', staff)::text, true);
   if not exists (select 1 from public.mission_budgets where id = mission)
     or not exists (select 1 from public.check_duplicates(18.5405, -72.297, 'Comercio') where source = 'pending')
     or not public.is_restricted(other_user)
@@ -131,6 +142,20 @@ begin
   if not exists (select 1 from public.support_tickets where id = ticket and admin_reply = 'Mensaje de soporte sintético')
     or not exists (select 1 from public.admin_actions where subject_id = ticket and action = 'answer_ticket' and not (details ? 'reply')) then
     raise exception 'La auditoría debe registrar la respuesta sin copiar su contenido';
+  end if;
+  if not exists (
+    select 1 from public.admin_users() u where u.id = contributor and u.email = 'aporte-acl@example.test'
+      and u.phone is not null and u.moncash_phone is null
+      and u.earned_usd is null and u.available_usd is null and u.withdrawn_usd is null
+  ) then
+    raise exception 'La moderación AAL2 debe conservar el contacto de soporte sin exponer datos financieros';
+  end if;
+  perform set_config('request.jwt.claims', jsonb_build_object('sub', admin_user, 'role', 'authenticated', 'aal', 'aal2', 'session_id', admin_user)::text, true);
+  if not exists (
+    select 1 from public.admin_users() u where u.id = contributor and u.moncash_phone = '+50937000001'
+      and u.earned_usd = 15 and u.available_usd = 15 and u.withdrawn_usd = 0
+  ) then
+    raise exception 'La administración AAL2 debe conservar la información financiera autorizada';
   end if;
   execute 'reset role';
 

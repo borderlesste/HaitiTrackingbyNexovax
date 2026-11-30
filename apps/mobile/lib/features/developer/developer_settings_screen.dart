@@ -3,6 +3,7 @@ import 'package:haiti_tracking/core/i18n.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/account.dart' show languageNames;
+import '../../core/auth_security.dart';
 import '../../core/panel.dart';
 import '../../core/profile_context.dart';
 import '../../core/theme.dart';
@@ -81,7 +82,7 @@ class _DeveloperSettingsScreenState extends State<DeveloperSettingsScreen> {
     if (email == null || email.isEmpty) {
       return snack(context, 'Tu cuenta usa teléfono: cambia la contraseña desde "Olvidé mi contraseña" al iniciar sesión.');
     }
-    await Supabase.instance.client.auth.resetPasswordForEmail(email, redirectTo: 'com.nexovax.haititracking://login-callback');
+    await Supabase.instance.client.auth.resetPasswordForEmail(email, redirectTo: authRedirectUrl);
     if (mounted) snack(context, 'Te enviamos un enlace para cambiar la contraseña.');
   }
 

@@ -9,6 +9,7 @@ import 'package:haiti_tracking/core/i18n.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'core/app_update.dart';
+import 'core/auth_security.dart';
 import 'core/guest.dart';
 import 'core/profile_context.dart';
 import 'core/theme.dart';
@@ -40,7 +41,17 @@ Future<void> main() async {
     // Sin google-services.json la app funciona igual, solo sin reportes de errores.
   }
   if (supabaseUrl.isNotEmpty) {
-    await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseAnonKey);
+    final storage = SecureAuthStorage(Uri.parse(supabaseUrl));
+    await Supabase.initialize(
+      url: supabaseUrl,
+      publishableKey: supabaseAnonKey,
+      debug: false,
+      authOptions: FlutterAuthClientOptions(
+        localStorage: storage,
+        pkceAsyncStorage: storage,
+        detectSessionInUriPredicate: isAuthCodeCallback,
+      ),
+    );
   }
   await Lang.load();
   await ProfileContext.load();

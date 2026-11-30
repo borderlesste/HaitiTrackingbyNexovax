@@ -10,6 +10,7 @@ begin
     (adm, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'adm-pago@ejemplo.test', now(), now()),
     (dev, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'dev-pago@ejemplo.test', now(), now());
   insert into public.account_roles (user_id, role) values (adm, 'admin');
+  insert into auth.sessions (id, user_id) values (adm, adm);
   update public.platform_settings set value = '{"usd_htg_rate": 131.5, "providers": {"moncash": true, "stripe": true}}' where key = 'payments';
 
   perform set_config('request.jwt.claims', json_build_object('sub', emp, 'role', 'authenticated')::text, true);
@@ -33,7 +34,31 @@ begin
   p1 := public.start_invoice_payment(inv.id, 'moncash');
   r := r || ' | 3 moncash=' || (p1 ->> 'amount') || ' ' || (p1 ->> 'currency');
 
-  -- 4. Nuevo intento con Stripe vence el anterior
+  -- 4. El checkout reutiliza su enlace vigente. Solo admite otro medio tras conciliar el anterior.
+  if public.begin_invoice_checkout(inv.id, 'stripe') ->> 'state' <> 'active' then
+    raise exception 'FALLO: admitió otro intento durante la creación del enlace';
+  end if;
+  execute 'reset role';
+  execute 'set local role service_role';
+  perform public.store_invoice_checkout((p1 ->> 'payment_id')::uuid, null, 'https://moncash.example.test/fixture', now() + interval '10 minutes');
+  perform public.retire_invoice_checkout((p1 ->> 'payment_id')::uuid);
+  execute 'reset role';
+  execute 'set local role authenticated';
+  if public.begin_invoice_checkout(inv.id, 'moncash') ->> 'checkout_url' <> 'https://moncash.example.test/fixture'
+     or public.begin_invoice_checkout(inv.id, 'stripe') ->> 'state' <> 'active' then
+    raise exception 'FALLO: no conservó el enlace vigente durante los reintentos';
+  end if;
+  execute 'reset role';
+  update public.invoice_payments set checkout_expires_at = now() - interval '3 minutes' where id = (p1 ->> 'payment_id')::uuid;
+  execute 'set local role authenticated';
+  if public.begin_invoice_checkout(inv.id, 'stripe') ->> 'state' <> 'reconcile' then
+    raise exception 'FALLO: no requiere conciliar el intento que venció';
+  end if;
+  execute 'reset role';
+  execute 'set local role service_role';
+  perform public.retire_invoice_checkout((p1 ->> 'payment_id')::uuid);
+  execute 'reset role';
+  execute 'set local role authenticated';
   p2 := public.start_invoice_payment(inv.id, 'stripe');
   select count(*) into n from public.invoice_payments where id = (p1 ->> 'payment_id')::uuid and status = 'EXPIRED';
   r := r || ' | 4 stripe=' || (p2 ->> 'amount') || ' ' || (p2 ->> 'currency') || ' anterior vencido=' || n;
@@ -72,7 +97,12 @@ begin
   execute 'set local role service_role';
 
   -- 8. Confirmación correcta: factura pagada y plan activo
+  perform public.store_invoice_checkout((p2 ->> 'payment_id')::uuid, 'cs_test_2', 'https://stripe.example.test/fixture', now() + interval '1 hour');
+  if public.record_invoice_payment('stripe', p2 ->> 'order_id', 'cs_test_other', 29.00, 'usd') <> 'reference_mismatch' then
+    raise exception 'FALLO: aceptó una referencia de pago diferente';
+  end if;
   v := public.record_invoice_payment('stripe', p2 ->> 'order_id', 'cs_test_2', 29.00, 'usd', 'cliente@ejemplo.test', 'evt_2');
+  perform public.confirm_invoice_checkout_closed('stripe', p2 ->> 'order_id', 'EXPIRED');
   execute 'reset role';
   select count(*) into n from public.invoices i join public.billing_subscriptions s on s.id = i.subscription_id
    where i.id = inv.id and i.status = 'PAID' and s.status = 'ACTIVE';
@@ -102,6 +132,14 @@ begin
   end;
   select count(*) into n from public.invoice_payments where invoice_id = inv.id;
   r := r || ' | 12 empresa ve sus intentos=' || n;
+  if has_column_privilege('authenticated', 'public.invoice_payments', 'payer', 'SELECT')
+     or has_column_privilege('authenticated', 'public.invoice_payments', 'checkout_url', 'SELECT')
+     or exists (select 1 from public.invoice_payments_view)
+     or has_function_privilege('authenticated', 'public.retire_invoice_checkout(uuid)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.confirm_invoice_checkout_closed(text,text,text)', 'EXECUTE')
+     or has_function_privilege('service_role', 'public.record_invoice_payment_locked(text,text,text,numeric,text,text,text,jsonb)', 'EXECUTE') then
+    raise exception 'FALLO: expone datos del pagador o permite eludir un control';
+  end if;
 
   -- 13. Cambiar de plan solicitado anula la factura pendiente anterior
   sub := public.request_plan('company_enterprise', org);
@@ -138,12 +176,19 @@ begin
   execute 'set local role authenticated';
   sub := public.request_plan('company_enterprise', org);
   select * into inv from public.invoices where subscription_id = sub;
-  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2', 'session_id', adm)::text, true);
   perform public.admin_set_invoice_status(inv.id, 'PAID');
   select count(*) into n from public.billing_subscriptions where id = sub and status = 'ACTIVE';
   r := r || ' | 16 pagada a mano activa plan=' || n;
   select count(*) into n from public.invoice_payments_view where status = 'REFUND_DUE';
   r := r || ' | 17 admin ve devoluciones=' || n;
+  if not exists (select 1 from public.invoice_payments_view where payer = 'cliente@ejemplo.test') then
+    raise exception 'FALLO: el administrador MFA no ve al pagador para conciliar';
+  end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal1')::text, true);
+  if exists (select 1 from public.invoice_payments_view) then
+    raise exception 'FALLO: la vista de conciliación no exige MFA';
+  end if;
   execute 'reset role';
 
   raise exception 'RESULTADOS%', r;

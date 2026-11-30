@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/account.dart';
+import '../../core/auth_security.dart';
 import '../../core/profile_context.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';

@@ -92,9 +92,13 @@ class _CorrectContributionScreenState extends State<CorrectContributionScreen> {
       List<String>? photos;
       final newPhoto = _newPhoto;
       if (newPhoto != null) {
-        final type = await inspectEvidence(newPhoto);
-        final path = '$userId/${c['id']}_${const Uuid().v4().substring(0, 8)}.${type.extension}';
-        await db.storage.from('evidence').upload(path, newPhoto, fileOptions: FileOptions(contentType: type.mimeType));
+        final path = await uploadEvidence(
+          db,
+          newPhoto,
+          purpose: EvidencePurpose.correction,
+          userId: userId,
+          objectId: '${c['id']}_${const Uuid().v4().substring(0, 8)}',
+        );
         photos = [path];
       }
       if (!mounted || db.auth.currentUser?.id != userId) return;
@@ -120,8 +124,6 @@ class _CorrectContributionScreenState extends State<CorrectContributionScreen> {
       if (mounted) setState(() => _error = 'El servidor rechazó la corrección.');
     } on InvalidEvidence catch (e) {
       if (mounted) setState(() => _error = e.message);
-    } on StorageException {
-      if (mounted) setState(() => _error = 'No se pudo subir la foto.');
     } catch (_) {
       if (mounted) setState(() => _error = 'Sin conexión. Para corregir un aporte necesitas internet.');
     } finally {

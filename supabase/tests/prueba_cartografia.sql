@@ -6,6 +6,8 @@ declare
   modr uuid := gen_random_uuid();
   adm uuid := gen_random_uuid();
   libre uuid; cid uuid; n int; t text; r text := ''; j jsonb;
+  libre_key uuid := gen_random_uuid();
+  evidence text := colab::text || '/cartografia.jpg';
 begin
   -- 1) Carga de límites (como en el SQL Editor) y enlace con el departamento.
   perform public.import_admin_areas(1::smallint, jsonb_build_array(jsonb_build_object(
@@ -25,6 +27,7 @@ begin
     (modr,  '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'mod-carto@ejemplo.test', now(), now()),
     (adm,   '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'adm-carto@ejemplo.test', now(), now());
   insert into public.account_roles (user_id, role) values (modr, 'moderator'), (adm, 'admin');
+  insert into auth.sessions (id, user_id) values (modr, modr), (adm, adm);
   select id into libre from public.missions where code = 'HT-LIBRE' and open_contribution;
   r := r || ' | 2 misión libre=' || case when libre is null then 'FALLO' else 'OK' end;
 
@@ -44,12 +47,13 @@ begin
   r := r || ' | 5 comuna del punto=' || case when t = 'Delmas' then 'OK' else 'FALLO ' || coalesce(t, 'null') end;
 
   -- 6) Aporte libre: se envía sin misión real.
-  insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at)
-  values (gen_random_uuid(), libre, 'Pharmacie Test Carto', 'Farmacia',
-          'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now()) returning id into cid;
+  insert into storage.objects (bucket_id, name) values ('evidence', evidence);
+  insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at, photo_paths)
+  values (libre_key, libre, 'Pharmacie Test Carto', 'Farmacia',
+          'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now(), array[evidence]) returning id into cid;
 
   -- 7) El moderador aprueba: lugar publicado con comuna y departamento, sin recompensa.
-  perform set_config('request.jwt.claims', json_build_object('sub', modr, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', modr, 'role', 'authenticated', 'aal', 'aal2', 'session_id', modr)::text, true);
   j := public.review_contribution(cid, 'APPROVED');
   begin
     perform * from public.admin_export_places();
@@ -58,7 +62,7 @@ begin
   end;
 
   -- 9) El administrador con MFA exporta y queda en la bitácora.
-  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated', 'aal', 'aal2', 'session_id', adm)::text, true);
   select count(*) into n from public.admin_export_places(null, (select id from public.admin_areas where code = 'TEST-ADM2-DELMAS'), 'Farmacia') e
    where e.name = 'Pharmacie Test Carto' and e.commune = 'Delmas' and e.department = 'Ouest' and e.commune_code = 'TEST-ADM2-DELMAS';
   r := r || ' | 9 exportación filtrada=' || case when n = 1 then 'OK' else 'FALLO ' || n end;
@@ -75,14 +79,20 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', colab, 'role', 'authenticated')::text, true);
   execute 'set local role authenticated';
   for n in 1..29 loop
-    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at)
-    values (gen_random_uuid(), libre, 'Lugar ' || n, 'Otro', 'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now());
+    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at, photo_paths)
+    values (gen_random_uuid(), libre, 'Lugar ' || n, 'Otro', 'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now(), array[evidence]);
   end loop;
   begin
-    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at)
-    values (gen_random_uuid(), libre, 'Lugar 31', 'Otro', 'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now());
+    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at, photo_paths)
+    values (gen_random_uuid(), libre, 'Lugar 31', 'Otro', 'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now(), array[evidence]);
     r := r || ' | 13 límite diario=FALLO';
   exception when raise_exception then r := r || ' | 13 límite diario=OK';
+  end;
+  begin
+    insert into public.mission_contributions (idempotency_key, mission_id, name, category, location, captured_at, photo_paths)
+    values (libre_key, libre, 'Reintento', 'Otro', 'SRID=4326;POINT(-72.30 18.545)'::extensions.geography, now(), array[evidence]);
+    r := r || ' | 14 reintento al límite=FALLO';
+  exception when unique_violation then r := r || ' | 14 reintento al límite=OK';
   end;
   execute 'reset role';
 

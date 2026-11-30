@@ -47,8 +47,8 @@ Los correos de Supabase (confirmación y recuperación) abren la app con `com.ne
 
 ## Panel admin
 
-`cd apps/admin-web`, crea `.env.local` a partir de `.env.example` y ejecuta `npm run dev`.
+`cd apps/admin-web`, crea `.env.local` a partir de `.env.example` y ejecuta `npm run dev`. Configura `PANEL_ORIGIN` con el origen exacto del panel. Usa HTTPS en el alojamiento y deja que el servidor guarde la sesión en las cookies del panel. `SUPABASE_URL` y `NEXT_PUBLIC_SUPABASE_URL` deben apuntar al mismo proyecto. La segunda URL permite mostrar evidencias desde Storage con enlaces de corta vigencia.
 
 ## Pruebas de seguridad locales
 
-Ejecuta `bash supabase/tests/run-local.sh` con Docker local y `node --test supabase/tests/moncash_handler.test.mjs supabase/tests/billing_payments.test.mjs` con Node.js. Para generar un inventario del esquema de prueba, pasa un nombre de archivo, por ejemplo `bash supabase/tests/run-local.sh haiti-local.jsonl`. [Informe de auditoría](docs/auditoria-seguridad-haiti-tracking.md)
+Ejecuta `bash supabase/tests/run-local.sh` con Docker local y `node --test supabase/tests/moncash_handler.test.mjs supabase/tests/billing_payments.test.mjs` con Node.js. Para generar un inventario del esquema de prueba, pasa un nombre de archivo, por ejemplo `bash supabase/tests/run-local.sh haiti-local.jsonl`. [Informe de auditoría](docs/auditoria-seguridad-2026-11-29.md) · [Preparación de staging](docs/staging-seguridad.md)

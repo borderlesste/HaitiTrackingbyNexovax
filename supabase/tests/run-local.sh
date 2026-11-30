@@ -44,7 +44,7 @@ create table auth.users (
   phone_confirmed_at timestamptz, last_sign_in_at timestamptz, raw_user_meta_data jsonb,
   created_at timestamptz, updated_at timestamptz
 );
-create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users, created_at timestamptz not null default now());
+create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users, created_at timestamptz not null default now(), not_after timestamptz);
 create table auth.mfa_amr_claims (session_id uuid references auth.sessions, authentication_method text, created_at timestamptz, updated_at timestamptz);
 create function auth.jwt() returns jsonb language sql stable as
 $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;

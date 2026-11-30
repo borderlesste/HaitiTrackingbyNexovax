@@ -1,10 +1,28 @@
 import { createClient } from "@supabase/supabase-js";
 
-// Clave publicable: segura en el navegador. Los permisos los imponen RLS y las funciones del servidor.
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://supabase.invalid";
+
 export const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-  { auth: { detectSessionInUrl: false } },
+  supabaseUrl,
+  "sb_publishable_panel_proxy",
+  {
+    accessToken: async () => null,
+    global: {
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (!/^\/(?:rest|storage)\/v1\//.test(url.pathname)) throw new Error("Ruta del panel no disponible");
+        const headers = new Headers(init?.headers);
+        headers.delete("Authorization");
+        headers.delete("apikey");
+        const target = `/api/panel/data${url.pathname}${url.search}`;
+        const options = { ...init, headers, credentials: "same-origin", cache: "no-store" } as const;
+        const response = await fetch(target, options);
+        if (response.status !== 401 || response.headers.get("X-Panel-Session") !== "expired") return response;
+        if ((await panelAction("read")).status !== "allowed") return response;
+        return fetch(target, options);
+      },
+    },
+  },
 );
 
 export type Role = "admin" | "moderator";
@@ -13,25 +31,37 @@ export type PanelAccess =
   | { status: "denied" | "verify" | "enroll" | "error" }
   | { status: "allowed"; roles: Role[] };
 
-export async function getPanelAccess(token: string): Promise<PanelAccess> {
-  const { data: assurance, error: assuranceError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token);
-  if (assuranceError || !assurance?.currentLevel) return { status: "error" };
-  const authorization = `Bearer ${token}`;
+export type PanelSession = (PanelAccess | { status: "signed_out" }) & {
+  email?: string;
+  userId?: string;
+  factor?: { id: string; qr: string; secret: string };
+};
 
-  if (assurance.currentLevel !== "aal2") {
-    const { data, error } = await supabase.rpc("is_panel_staff").setHeader("Authorization", authorization);
-    if (error) return { status: "error" };
-    if (data !== true) return { status: "denied" };
-    return { status: assurance.nextLevel === "aal2" ? "verify" : "enroll" };
+export async function panelAction(action: "read" | "login" | "logout" | "enroll" | "verify", fields = {}): Promise<PanelSession> {
+  const send = async () => {
+    const response = await fetch("/api/panel/session", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ...fields }),
+    });
+    return response.json() as Promise<PanelSession>;
+  };
+  try {
+    return await (navigator.locks ? navigator.locks.request("haiti-panel-session", send) : send());
+  } catch {
+    return { status: "error" };
   }
+}
 
-  const roles: Role[] = [];
-  for (const r of ["admin", "moderator"] as const) {
-    const { data, error } = await supabase.rpc("has_role", { r }).setHeader("Authorization", authorization);
-    if (error) return { status: "error" };
-    if (data === true) roles.push(r);
+export function clearLegacyPanelSession() {
+  const project = new URL(supabaseUrl).hostname.split(".")[0];
+  try {
+    window.localStorage.removeItem(`sb-${project}-auth-token`);
+  } catch {
+    // El navegador puede bloquear el acceso al almacenamiento local.
   }
-  return roles.length ? { status: "allowed", roles } : { status: "denied" };
 }
 
 export function usd(v: number | string | null | undefined): string {

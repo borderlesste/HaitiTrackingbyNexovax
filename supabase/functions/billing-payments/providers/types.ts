@@ -16,7 +16,7 @@ export type CheckoutInput = {
   functionUrl: string;
 };
 
-export type Checkout = { providerRef: string | null; url: string };
+export type Checkout = { providerRef: string | null; url: string; expiresAt: string };
 
 /** Lo que el proveedor confirma, consultado servidor a servidor (nunca lo que dice el navegador). */
 export type Confirmation = {

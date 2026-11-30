@@ -11,9 +11,6 @@ import '../../core/ui.dart';
 import 'recover_password_screen.dart';
 import 'register_screen.dart';
 
-/// Enlace que abre la app desde los correos de confirmación y de recuperación.
-const authRedirectUrl = 'com.nexovax.haititracking://login-callback';
-
 /// Inicio de sesión con teléfono (cuentas nuevas) o correo (cuentas anteriores) y contraseña.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});

@@ -54,10 +54,14 @@ class CompanyRepo {
 
   Future<void> uploadDocument(String orgId, String docType, File file, String fileName) async {
     final userId = uid;
-    final type = await inspectEvidence(file, allowPdf: true);
-    final path = '$userId/org-docs/${const Uuid().v4()}.${type.extension}';
-    await _db.storage.from('evidence').upload(path, file,
-        fileOptions: FileOptions(contentType: type.mimeType));
+    final path = await uploadEvidence(
+      _db,
+      file,
+      purpose: EvidencePurpose.organizationDocument,
+      userId: userId,
+      objectId: const Uuid().v4(),
+    );
+    if (_db.auth.currentUser?.id != userId) throw const AuthException('La sesión cambió');
     await _db.from('organization_documents').insert({
       'org_id': orgId,
       'doc_type': docType,
@@ -74,13 +78,13 @@ class CompanyRepo {
   Future<List<Map<String, dynamic>>> claims(String orgId) async =>
       List.from(await _db.from('place_claims_view').select().eq('org_id', orgId).order('created_at', ascending: false));
 
-  Future<String> uploadPhoto(File file) async {
-    final userId = uid;
-    final type = await inspectEvidence(file);
-    final path = '$userId/establishments/${const Uuid().v4()}.${type.extension}';
-    await _db.storage.from('evidence').upload(path, file, fileOptions: FileOptions(contentType: type.mimeType));
-    return path;
-  }
+  Future<String> uploadPhoto(File file) => uploadEvidence(
+        _db,
+        file,
+        purpose: EvidencePurpose.establishment,
+        userId: uid,
+        objectId: const Uuid().v4(),
+      );
 
   Future<Map<String, String>> photoUrls(Iterable<String> paths) async {
     final list = paths.toSet().toList();

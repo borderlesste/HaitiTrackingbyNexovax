@@ -2,10 +2,22 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:haiti_tracking/core/i18n.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme.dart';
 import '../../core/ui.dart';
 import 'help_support_screen.dart';
+
+Uri? privacyPolicyUri(Object? value) {
+  final uri = value is String ? Uri.tryParse(value.trim()) : null;
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return uri;
+}
 
 /// Privacidad y seguridad: contraseña, sesiones, permisos y eliminación de la cuenta.
 class PrivacySecurityScreen extends StatefulWidget {
@@ -53,6 +65,30 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
     }
   }
 
+  Future<void> _openPrivacyPolicy() async {
+    try {
+      final settings = await Supabase.instance.client
+          .from('platform_settings')
+          .select('value')
+          .eq('key', 'general')
+          .maybeSingle();
+      final value = settings?['value'];
+      final uri = privacyPolicyUri(value is Map ? value['privacy_url'] : null);
+      if (mounted &&
+          uri != null &&
+          await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // Muestra el mismo aviso si el servidor o el navegador no están disponibles.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo abrir la política de privacidad.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = Supabase.instance.client.auth.currentUser;
@@ -60,7 +96,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
     final loc = _location;
     final locText = switch (loc) {
       LocationPermission.always || LocationPermission.whileInUse => 'Permitida mientras usas la app',
-      LocationPermission.denied => 'No permitida (te la pediremos al registrar un lugar)',
+      LocationPermission.denied => 'No permitida (puedes activarla para ver misiones cercanas o registrar un lugar)',
       LocationPermission.deniedForever => 'Bloqueada en los ajustes del teléfono',
       _ => 'Comprobando…',
     };
@@ -105,12 +141,13 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
               ],
               const Divider(height: 22),
               const Text(
-                '• Usamos tu ubicación solo al registrar un lugar, para comprobar que estás allí.\n'
-                '• Tus fotos de evidencia son privadas: solo las ve el equipo de revisión.\n'
-                '• Tu teléfono se usa para pagarte por MonCash; no lo mostramos a empresas.\n'
+                '• Tu ubicación permite centrar el mapa, mostrar misiones cercanas y verificar tus aportes.\n'
+                '• Tus fotos de evidencia se guardan con acceso restringido.\n'
+                '• Usamos tu teléfono para iniciar sesión, verificar la cuenta y gestionar retiros por MonCash.\n'
                 '• Nunca te pediremos tu contraseña ni el código SMS por teléfono o WhatsApp.',
                 style: TextStyle(height: 1.5),
               ),
+              TextButton(onPressed: _openPrivacyPolicy, child: const Text('Política de privacidad')),
             ]),
           ),
           const SizedBox(height: 16),

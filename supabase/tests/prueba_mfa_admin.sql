@@ -6,12 +6,16 @@ declare
   v_admin uuid := gen_random_uuid();
   v_moderator uuid := gen_random_uuid();
   v_collaborator uuid := gen_random_uuid();
+  v_expired uuid := gen_random_uuid();
+  v_invalid text;
 begin
   insert into auth.users (id, instance_id, aud, role, email, created_at, updated_at)
   select id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
          id::text || '@ejemplo.test', now(), now()
   from unnest(array[v_admin, v_moderator, v_collaborator]) as u(id);
   insert into public.account_roles (user_id, role) values (v_admin, 'admin'), (v_moderator, 'moderator');
+  insert into auth.sessions (id, user_id, not_after)
+  values (v_admin, v_admin, null), (v_moderator, v_moderator, null), (v_expired, v_admin, now() - interval '1 minute');
 
   execute 'set local role anon';
   if has_function_privilege('public.is_panel_staff()', 'execute') then
@@ -46,7 +50,7 @@ begin
   exception when insufficient_privilege then null;
   end;
 
-  perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_admin)::text, true);
   if not public.has_role('admin') or not exists (select 1 from public.profiles where id = v_collaborator) then
     raise exception 'La sesión administrativa AAL2 debe poder leer perfiles';
   end if;
@@ -66,7 +70,7 @@ begin
   exception when insufficient_privilege then null;
   end;
 
-  perform set_config('request.jwt.claims', json_build_object('sub', v_moderator, 'role', 'authenticated', 'aal', 'aal2')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_moderator, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_moderator)::text, true);
   if not public.has_role('moderator') or public.has_role('admin') then
     raise exception 'AAL2 debe conservar la diferencia entre moderación y administración';
   end if;
@@ -74,6 +78,26 @@ begin
   begin
     perform public.admin_set_role(v_collaborator, 'developer', false);
     raise exception 'La sesión de moderador AAL2 no debe cambiar roles';
+  exception when insufficient_privilege then null;
+  end;
+
+  for v_invalid in select unnest(array[v_moderator::text, v_expired::text, 'formato-invalido', null]) loop
+    perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_invalid)::text, true);
+    if public.is_panel_staff() or public.has_role('admin') then
+      raise exception 'AAL2 requiere una sesión vigente de la misma cuenta';
+    end if;
+  end loop;
+
+  execute 'reset role';
+  delete from auth.sessions where id = v_admin;
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated', 'aal', 'aal2', 'session_id', v_admin)::text, true);
+  if public.is_panel_staff() or public.has_role('admin') or exists (select 1 from public.profiles where id = v_collaborator) then
+    raise exception 'Una sesión eliminada no debe conservar acceso privilegiado';
+  end if;
+  begin
+    perform public.admin_set_role(v_collaborator, 'developer', false);
+    raise exception 'Una sesión eliminada no debe cambiar roles';
   exception when insufficient_privilege then null;
   end;
 end $$;

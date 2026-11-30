@@ -25,9 +25,9 @@ export type AdminUser = {
   rejected: number;
   needs_changes: number;
   pending: number;
-  earned_usd: number;
-  available_usd: number;
-  withdrawn_usd: number;
+  earned_usd: number | null;
+  available_usd: number | null;
+  withdrawn_usd: number | null;
 };
 
 export const ROLE_ES: Record<string, string> = {
@@ -80,7 +80,7 @@ export default function CollaboratorsView() {
 
   return (
     <div className="page">
-      <PageHead title="Gestión de colaboradores" subtitle="Usuarios, reputación, saldos y restricciones.">
+      <PageHead title="Gestión de colaboradores" subtitle={isAdmin ? "Usuarios, reputación, saldos y restricciones." : "Usuarios, reputación y restricciones."}>
         <input placeholder="Buscar nombre, teléfono, correo o comuna" value={q} onChange={(e) => setQ(e.target.value)} />
         <select value={role} onChange={(e) => setRole(e.target.value)}>
           <option value="all">Todos los usuarios</option>
@@ -94,7 +94,7 @@ export default function CollaboratorsView() {
           onClick={() =>
             downloadCsv(
               "usuarios.csv",
-              shown.map((u) => ({ nombre: u.full_name, telefono: u.phone, correo: u.email, comuna: u.commune, roles: u.roles.join(" "), aportes: u.contributions, aprobados: u.approved, reputacion: reputation(u), ganado_usd: u.earned_usd, retirado_usd: u.withdrawn_usd, restringido: u.restricted })),
+              shown.map((u) => ({ nombre: u.full_name, telefono: u.phone, correo: u.email, comuna: u.commune, roles: u.roles.join(" "), aportes: u.contributions, aprobados: u.approved, reputacion: reputation(u), restringido: u.restricted, ...(isAdmin && { ganado_usd: u.earned_usd, retirado_usd: u.withdrawn_usd }) })),
             )
           }
         >
@@ -111,8 +111,7 @@ export default function CollaboratorsView() {
               <th>Zona</th>
               <th className="num">Aportes</th>
               <th className="num">Reputación</th>
-              <th className="num">Ganado</th>
-              <th className="num">Disponible</th>
+              {isAdmin && <><th className="num">Ganado</th><th className="num">Disponible</th></>}
               <th>Estado</th>
               <th></th>
             </tr>
@@ -132,8 +131,7 @@ export default function CollaboratorsView() {
                     <div className="muted small">{u.approved} ✓ · {u.rejected} ✗ · {u.pending} ⏳</div>
                   </td>
                   <td className="num">{rep === null ? "—" : <b className={rep < 50 ? "error" : rep >= 80 ? "ok" : ""}>{rep}</b>}</td>
-                  <td className="num">{usd(u.earned_usd)}</td>
-                  <td className="num">{usd(u.available_usd)}</td>
+                  {isAdmin && <><td className="num">{usd(u.earned_usd)}</td><td className="num">{usd(u.available_usd)}</td></>}
                   <td>{u.restricted ? <span className="tag s-REJECTED">Restringido</span> : <span className="tag s-ACTIVE">Activo</span>}</td>
                   <td><button className="btn small" onClick={() => setSelected(u)}>Ver</button></td>
                 </tr>
@@ -184,13 +182,13 @@ function UserDetail({ u, isAdmin, onChanged }: { u: AdminUser; isAdmin: boolean;
         <tbody>
           <tr><td>Teléfono</td><td>{u.phone ?? "—"}</td></tr>
           <tr><td>Correo</td><td>{u.email ?? "—"}</td></tr>
-          <tr><td>MonCash verificado</td><td>{u.moncash_phone ?? "No"}</td></tr>
+          {isAdmin && <tr><td>MonCash verificado</td><td>{u.moncash_phone ?? "No"}</td></tr>}
           <tr><td>Zona</td><td>{[u.commune, u.department].filter(Boolean).join(", ") || "—"}</td></tr>
           <tr><td>Registro · último acceso</td><td>{fmtDate(u.created_at, false)} · {fmtDate(u.last_sign_in_at)}</td></tr>
           <tr><td>Roles</td><td>{u.roles.map((r) => ROLE_ES[r] ?? r).join(", ")}</td></tr>
           <tr><td>Aportes</td><td>{u.contributions} · {u.approved} aprobados · {u.rejected} rechazados · {u.needs_changes} con cambios · {u.pending} pendientes</td></tr>
           <tr><td>Reputación</td><td>{reputation(u) ?? "—"}</td></tr>
-          <tr><td>Saldos</td><td>Ganado {usd(u.earned_usd)} · disponible {usd(u.available_usd)} · retirado {usd(u.withdrawn_usd)}</td></tr>
+          {isAdmin && <tr><td>Saldos</td><td>Ganado {usd(u.earned_usd)} · disponible {usd(u.available_usd)} · retirado {usd(u.withdrawn_usd)}</td></tr>}
           {u.restricted && <tr><td>Restricción</td><td className="error">{u.restriction_reason}</td></tr>}
         </tbody>
       </table>
